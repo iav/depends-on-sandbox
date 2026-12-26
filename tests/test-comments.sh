@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0
 #
-# Notify-when comments of depends-on.sh when runs overlap, against a fake gh
+# Comments of depends-on.sh when runs overlap, against a fake gh
 # that keeps the comments in a file: no network. DEPENDS_ON_SCRIPT names the
 # script to test.
 #
@@ -45,10 +45,13 @@ function gh() {
 				cat "${state_dir}/comments"
 			fi
 			;;
+		*"repos/o/r/pulls/7 --jq "*) printf 'a%.0s' {1..40} ;;
 		*"repos/o/r/pulls/7"*)
-			jq -n --arg b "${pr_text}" '{head: {sha: ("a" * 40)}, body: $b, state: "closed",
-				merged_at: (now | todate), labels: [{name: "notify-pending"}]}'
+			jq -n --arg b "${pr_text}" --arg s "${fake_state}" '{head: {sha: ("a" * 40)}, body: $b, state: $s,
+				merged_at: (if $s == "open" then null else (now | todate) end), labels: [{name: "notify-pending"}]}'
 			;;
+		*"-X POST repos/o/r/statuses/"*) echo posted >> "${state_dir}/status" ;;
+		*"repos/o/r/commits/"*"/status"*) echo '{"statuses": []}' ;;
 		*) echo "fake gh: unexpected: $*" >&2 && return 1 ;;
 	esac
 }
@@ -61,6 +64,7 @@ function check_condition() {
 function reset_state() {
 	rm -f "${state_dir}"/*
 	echo '[]' > "${state_dir}/comments"
+	fake_state=closed
 }
 function lines() {
 	declare i
@@ -105,6 +109,20 @@ reset_state
 pr_text='Notify-when: git https://github.com/a/b.git contains "x ` @someone" in master after v1'
 applied "$(evaluated)"
 check "stays inside the quote" "$(jq -r '.[0].body' "${state_dir}/comments" | grep -c '^- `[^`]*@someone[^`]*`: ')" 1
+
+echo "== two overlapping runs, the dependencies met"
+reset_state
+fake_state=open
+pr_text="Depends-on: #5" && one="$(evaluated)" && two="$(evaluated)"
+applied "${one}"
+applied "${two}"
+check "one comment" "$(jq 'length' "${state_dir}/comments")" 1
+check "it is the met comment" "$(jq -r '.[0].body | split("\n")[0]' "${state_dir}/comments")" "All dependencies are met:"
+check "both runs set the status" "$(grep -c posted "${state_dir}/status")" 2
+check "a later run adds nothing" "$(evaluated | jq '.[0].comments | length')" 0
+pr_text=$'Depends-on: #5\nDepends-on: #6'
+applied "$(evaluated)"
+check "other lines get their own comment" "$(jq 'length' "${state_dir}/comments")" 2
 
 if ((failures > 0)); then
 	echo "${failures} failed"
